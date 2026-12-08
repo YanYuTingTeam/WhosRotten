@@ -148,7 +148,7 @@ colors:
   - {id: 4, color: '#FFFF00', text: '黄色', format: '&e黄色'}
   - {id: 5, color: '#00FF00', text: '绿色', format: '&a绿色'}
   - {id: 6, color: '#816431', text: '深褐色', format: '&f深赫色'}
-  - {id: 7, color: '#816431', text: '橙色', format: '&6橙色'}
+  - {id: 7, color: '#FFA500', text: '橙色', format: '&6橙色'}
   - {id: 8, color: '#000000', text: '黑色', format: '&0黑色'}
   - {id: 9, color: '#B253AE', text: '浅紫色', format: '&d浅紫色'}
   - {id: 10, color: '#AB8959', text: '褐色', format: '&f褐色'}

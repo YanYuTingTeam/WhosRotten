@@ -15,6 +15,7 @@ import java.util.*;
 public class ConfigManager {
     private final WhosRotten plugin;
     private final Map<String, FileConfiguration> configs = new HashMap<>();
+    private volatile Map<Integer, Map<?, ?>> colorsById = Collections.emptyMap();
     private final Map<String, GameMap> maps = new HashMap<>();
     private final Map<UUID, GamePlayer> players = new HashMap<>();
 
@@ -42,6 +43,7 @@ public class ConfigManager {
             }
             configs.put(name, YamlConfiguration.loadConfiguration(file));
         }
+        loadColors();
         loadMaps();
     }
 
@@ -151,12 +153,49 @@ public class ConfigManager {
         return null;
     }
 
-    public Map<?, ?> getColorMap(String colorId) {
-        List<Map<?, ?>> colors = configs.get("config.yml").getMapList("colors");
-        for (Map<?, ?> c : colors) {
-            if (String.valueOf(c.get("id")).equals(colorId)) return c;
+    private void loadColors() {
+        List<Map<?, ?>> entries = getConfig().getMapList("colors");
+        Map<Integer, Map<?, ?>> byId = new LinkedHashMap<>();
+        Set<Integer> usedRgb = new HashSet<>();
+        // Existing servers keep their config.yml. Repair only the original brown/orange pair.
+        boolean hasLegacyBrown = entries.stream().anyMatch(entry -> parseColorId(entry.get("id")) == 6
+                && "深褐色".equals(entry.get("text")) && "#816431".equals(entry.get("color")));
+        for (Map<?, ?> entry : entries) {
+            int id = parseColorId(entry.get("id"));
+            String hex = String.valueOf(entry.get("color")).trim();
+            if (hex.startsWith("#")) hex = hex.substring(1);
+            if (id <= 0 || !hex.matches("[0-9a-fA-F]{1,6}")) {
+                plugin.getPluginLogger().warning("已跳过 config.yml 中无效的颜色: " + entry);
+                continue;
+            }
+            int rgb = Integer.parseInt(hex, 16);
+            if (hasLegacyBrown && id == 7 && rgb == 0x816431 && "橙色".equals(entry.get("text"))) {
+                rgb = 0xFFA500;
+            }
+            if (byId.containsKey(id) || !usedRgb.add(rgb)) {
+                plugin.getPluginLogger().warning("已跳过 config.yml 中编号或护甲颜色重复的颜色: " + entry);
+                continue;
+            }
+            Map<Object, Object> color = new LinkedHashMap<>(entry);
+            color.put("id", id);
+            color.put("color", String.format(Locale.ROOT, "#%06X", rgb));
+            byId.put(id, Collections.unmodifiableMap(color));
         }
-        return null;
+        colorsById = Collections.unmodifiableMap(byId);
+    }
+
+    private static int parseColorId(Object value) {
+        try {
+            return Integer.parseInt(String.valueOf(value).trim());
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    public Set<Integer> getColorIds() { return colorsById.keySet(); }
+
+    public Map<?, ?> getColorMap(String colorId) {
+        return colorsById.get(parseColorId(colorId));
     }
 
     public ConfigurationSection getItemSection(String itemId) {

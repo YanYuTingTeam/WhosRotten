@@ -16,6 +16,7 @@ import org.bukkit.inventory.meta.LeatherArmorMeta;
 import org.bukkit.scheduler.BukkitRunnable;
 
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 
 public class GameManager {
     private final WhosRotten plugin;
@@ -25,6 +26,7 @@ public class GameManager {
     private GameState state = GameState.WAITING;
     private GameMap currentMap;
 
+    private boolean colorShortageReported;
     private int startCountdown;
     private int startTimeTotal;
     private int gameCountdown;
@@ -172,7 +174,30 @@ public class GameManager {
         updateScoreboard();
     }
 
+    private boolean checkColorCapacity() {
+        int players = cfg.getOnlinePlayers();
+        int colors = cfg.getColorIds().size();
+        if (players <= colors) {
+            colorShortageReported = false;
+            return true;
+        }
+        state = GameState.WAITING;
+        startCountdown = 0;
+        cfg.setStartTimer(0);
+        if (!colorShortageReported) {
+            colorShortageReported = true;
+            String reason = "房间有 " + players + " 人，config.yml 只有 " + colors + " 种可用颜色，暂时无法开局。";
+            plugin.getPluginLogger().warning(reason);
+            for (GamePlayer gp : cfg.getAllGamePlayers().values()) {
+                Player player = Bukkit.getPlayer(gp.getUuid());
+                if (player != null) player.sendMessage(ChatColor.RED + reason);
+            }
+        }
+        return false;
+    }
+
     private void startCountdown() {
+        if (!checkColorCapacity()) return;
         state = GameState.STARTING;
         startTimeTotal = cfg.getConfig().getInt("starttime", 30);
         startCountdown = startTimeTotal;
@@ -187,6 +212,7 @@ public class GameManager {
             updateScoreboard();
             return;
         }
+        if (!checkColorCapacity()) return;
         cfg.setStartTimer(startCountdown);
         keepSunny();
         broadcastTitle("countstart");
@@ -200,7 +226,7 @@ public class GameManager {
     }
 
     private void startGame() {
-        if (state == GameState.GAMING) return;
+        if (state == GameState.GAMING || !checkColorCapacity()) return;
         state = GameState.GAMING;
         gameCountdown = cfg.getConfig().getInt("gametime", 600);
         emeraldTimer = 0;
@@ -226,10 +252,12 @@ public class GameManager {
 
         List<String> availableKits = buildKitList(playerList.size());
         Collections.shuffle(availableKits);
+        List<Integer> availableColors = new ArrayList<>(cfg.getColorIds());
+        Collections.shuffle(availableColors, ThreadLocalRandom.current());
 
         for (int i = 0; i < playerList.size(); i++) {
             GamePlayer gp = playerList.get(i);
-            gp.setColorId(i + 1);
+            gp.setColorId(availableColors.get(i));
             if (i < availableKits.size()) {
                 gp.setKitId(availableKits.get(i));
             }
