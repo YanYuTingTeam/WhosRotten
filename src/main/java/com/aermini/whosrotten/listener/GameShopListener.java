@@ -84,50 +84,54 @@ public class GameShopListener implements Listener {
 
             if (itemSlot != slot) continue;
 
-            int have = 0;
-            for (ItemStack inv : player.getInventory().getContents()) {
-                if (inv != null && inv.getType() == Material.EMERALD) have += inv.getAmount();
-            }
-            if (have < price) {
-                String noMoney = cfg.getMsg("game.nomoney");
-                if (!noMoney.isEmpty()) {
-                    player.sendMessage(ChatColor.translateAlternateColorCodes('&', MsgFormat.msg(noMoney, player)));
-                }
-                return;
-            }
+            purchase(player, itemId, price);
+            return;
+        }
+    }
 
-            int left = price;
-            for (int i = 0; i < player.getInventory().getSize() && left > 0; i++) {
-                ItemStack inv = player.getInventory().getItem(i);
-                if (inv != null && inv.getType() == Material.EMERALD) {
-                    if (inv.getAmount() <= left) {
-                        left -= inv.getAmount();
-                        player.getInventory().clear(i);
-                    } else {
-                        inv.setAmount(inv.getAmount() - left);
-                        left = 0;
-                    }
-                }
+    private void purchase(Player player, String itemId, int price) {
+        // The 1.8 player inventory has 36 storage slots. Armour slots cannot pay or receive items.
+        Inventory planned = Bukkit.createInventory(null, 36);
+        planned.setMaxStackSize(player.getInventory().getMaxStackSize());
+        int remaining = price;
+        for (int i = 0; i < planned.getSize(); i++) {
+            ItemStack original = player.getInventory().getItem(i);
+            if (original == null) continue;
+            ItemStack stack = original.clone();
+            if (remaining > 0 && stack.getType() == Material.EMERALD) {
+                int used = Math.min(remaining, stack.getAmount());
+                remaining -= used;
+                if (used == stack.getAmount()) continue;
+                stack.setAmount(stack.getAmount() - used);
             }
+            planned.setItem(i, stack);
+        }
+        if (remaining > 0) {
+            String noMoney = cfg.getMsg("game.nomoney");
+            if (!noMoney.isEmpty()) {
+                player.sendMessage(ChatColor.translateAlternateColorCodes('&', MsgFormat.msg(noMoney, player)));
+            }
+            return;
+        }
 
-            ItemStack item = plugin.getGameManager().buildItem(itemId, player);
-            if (item != null) {
-                player.getInventory().addItem(item);
+        ItemStack item = plugin.getGameManager().buildItem(itemId, player);
+        if (item == null) return;
+        ItemStack[] delivery = {item};
+        GamePlayer buyer = cfg.getGamePlayer(player.getUniqueId());
+        if ("normalbow".equals(itemId) && buyer != null && !buyer.getKitId().equals("werewolf")) {
+            ItemStack arrow = plugin.getGameManager().buildItem("arrow", player);
+            if (arrow == null) return;
+            delivery = new ItemStack[]{item, arrow};
+        }
+        if (!planned.addItem(delivery).isEmpty()) {
+            player.sendMessage(ChatColor.RED + "背包空间不足，无法购买。");
+            return;
+        }
+        for (int i = 0; i < planned.getSize(); i++) {
+            ItemStack result = planned.getItem(i);
+            if (!java.util.Objects.equals(result, player.getInventory().getItem(i))) {
+                player.getInventory().setItem(i, result);
             }
-
-            if (itemId.equals("normalbow")) {
-                GamePlayer buyer = cfg.getGamePlayer(player.getUniqueId());
-                if (buyer != null && !buyer.getKitId().equals("werewolf")) {
-                    ItemStack arrow = plugin.getGameManager().buildItem("arrow", player);
-                    if (arrow != null) player.getInventory().addItem(arrow);
-                }
-            }
-
-            int remain = 0;
-            for (ItemStack inv : player.getInventory().getContents()) {
-                if (inv != null && inv.getType() == Material.EMERALD) remain += inv.getAmount();
-            }
-            break;
         }
     }
 

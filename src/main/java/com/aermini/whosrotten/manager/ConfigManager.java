@@ -43,6 +43,12 @@ public class ConfigManager {
             }
             configs.put(name, YamlConfiguration.loadConfiguration(file));
         }
+        // Existing installations keep their item.yml when the plugin is upgraded.
+        FileConfiguration items = getItemConfig();
+        if (items.getInt("discover.cd") == 10
+                && "&6狼人探测器&e&l&n(右键开启，持续10秒，30秒CD)".equals(items.getString("discover.name"))) {
+            items.set("discover.cd", 30);
+        }
         loadColors();
         loadMaps();
     }

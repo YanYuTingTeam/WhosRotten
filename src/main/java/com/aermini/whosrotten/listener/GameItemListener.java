@@ -16,6 +16,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.entity.LargeFireball;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.ItemStack;
@@ -37,7 +38,22 @@ public class GameItemListener implements Listener {
         ItemStack item = event.getItem();
         if (item == null || item.getType() == Material.AIR) return;
 
-        GameManager.GameState state = plugin.getGameManager().getState();
+        GameManager manager = plugin.getGameManager();
+        GameManager.GameState state = manager.getState();
+        boolean rightClick = event.getAction() == Action.RIGHT_CLICK_AIR || event.getAction() == Action.RIGHT_CLICK_BLOCK;
+        GamePlayer gp = cfg.getGamePlayer(player.getUniqueId());
+        if (rightClick && gp != null && !gp.isAlive()) {
+            if (item.isSimilar(manager.buildLoseShortcut("again"))) {
+                event.setCancelled(true);
+                manager.handlePlayAgain(player);
+                return;
+            }
+            if (item.isSimilar(manager.buildLoseShortcut("leave"))) {
+                event.setCancelled(true);
+                manager.handleLeaveGame(player);
+                return;
+            }
+        }
 
         if (isBook(item)) {
             handleBook(player, item);
@@ -89,15 +105,19 @@ public class GameItemListener implements Listener {
         if (item.getType() == Material.PAPER && item.hasItemMeta()
                 && item.getItemMeta().hasDisplayName()
                 && item.getItemMeta().getDisplayName().contains("传送卷轴")) {
+            if (!rightClick) return;
             event.setCancelled(true);
-            handleTeleport(player);
-            consumeItem(player, item);
+            if (handleTeleport(player)) {
+                item.setAmount(item.getAmount() - 1);
+                player.setItemInHand(item.getAmount() > 0 ? item : null);
+            }
             return;
         }
 
         if (item.getType() == Material.COMPASS && item.hasItemMeta()
                 && item.getItemMeta().hasDisplayName()
                 && item.getItemMeta().getDisplayName().contains("狼人探测器")) {
+            if (!rightClick) return;
             event.setCancelled(true);
             handleDiscover(player);
             return;
@@ -224,13 +244,13 @@ public class GameItemListener implements Listener {
         gp.setCooldown("sword", System.currentTimeMillis() + cd);
     }
 
-    private void handleTeleport(Player player) {
+    private boolean handleTeleport(Player player) {
         GameManager gm = plugin.getGameManager();
-        if (gm.getCurrentMap() == null) return;
+        if (gm.getCurrentMap() == null) return false;
         java.util.List<Location> spawns = gm.getCurrentMap().getSpawnPoints();
-        if (spawns.isEmpty()) return;
+        if (spawns.isEmpty()) return false;
         Location target = spawns.get(new java.util.Random().nextInt(spawns.size()));
-        player.teleport(target);
+        return player.teleport(target);
     }
 
     private void handleDiscover(Player player) {
@@ -244,44 +264,54 @@ public class GameItemListener implements Listener {
             return;
         }
 
+        if (!showNearestWolf(player)) return;
+
+        long cd = cfg.getItemConfig().getLong("discover.cd", 30) * 1000L;
+        gp.setCooldown("discover", System.currentTimeMillis() + cd);
+        GameManager manager = plugin.getGameManager();
+        int taskId = new BukkitRunnable() {
+            private int secondsElapsed;
+
+            @Override
+            public void run() {
+                if (!player.isOnline() || !gp.isAlive() || manager.getState() != GameManager.GameState.GAMING) {
+                    manager.removeTrackerTask(player.getUniqueId());
+                    return;
+                }
+                if (++secondsElapsed == 10) {
+                    String timeout = cfg.getMsg("item.discover-timeout");
+                    if (!timeout.isEmpty()) PacketUtil.sendActionBar(player,
+                            ChatColor.translateAlternateColorCodes('&', MsgFormat.msg(timeout, player)));
+                    manager.removeTrackerTask(player.getUniqueId());
+                    return;
+                }
+                showNearestWolf(player);
+            }
+        }.runTaskTimer(plugin, 20L, 20L).getTaskId();
+        manager.putTrackerTask(player.getUniqueId(), taskId);
+    }
+
+    private boolean showNearestWolf(Player player) {
         Player nearest = null;
         double minDist = Double.MAX_VALUE;
-        for (GamePlayer wgp : cfg.getAllGamePlayers().values()) {
-            if (!wgp.isAlive() || !wgp.getKitId().equals("werewolf")) continue;
-            Player wp = Bukkit.getPlayer(wgp.getUuid());
-            if (wp == null || wp.equals(player)) continue;
-            double dist = player.getLocation().distance(wp.getLocation());
-            if (dist < minDist) {
-                minDist = dist;
-                nearest = wp;
+        for (GamePlayer wolf : cfg.getAllGamePlayers().values()) {
+            if (!wolf.isAlive() || !wolf.getKitId().equals("werewolf")) continue;
+            Player candidate = Bukkit.getPlayer(wolf.getUuid());
+            if (candidate == null || candidate.equals(player) || !candidate.getWorld().equals(player.getWorld())) continue;
+            double distance = player.getLocation().distanceSquared(candidate.getLocation());
+            if (distance < minDist) {
+                minDist = distance;
+                nearest = candidate;
             }
         }
 
         if (nearest == null) {
-            player.sendMessage(ChatColor.translateAlternateColorCodes('&', "&c附近没有狼人"));
-            return;
+            PacketUtil.sendActionBar(player, ChatColor.RED + "附近没有狼人");
+            return false;
         }
-
-        String msg = cfg.getMsg("item.discover");
-        String formatted = ChatColor.translateAlternateColorCodes('&', MsgFormat.msg(msg, player, nearest, nearest.getLocation()));
-        PacketUtil.sendActionBar(player, formatted);
-
-        ConfigurationSection sec = cfg.getItemSection("discover");
-        long cd = sec != null ? sec.getLong("cd", 10) * 1000 : 10000;
-        gp.setCooldown("discover", System.currentTimeMillis() + cd);
-
-        Player targetPlayer = nearest;
-        int taskId = Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            plugin.getGameManager().removeTrackerTask(player.getUniqueId());
-            if (plugin.getGameManager().getState() != GameManager.GameState.GAMING) return;
-            if (!player.isOnline()) return;
-            String timeoutMsg = cfg.getMsg("item.discover-timeout");
-            if (!timeoutMsg.isEmpty()) {
-                PacketUtil.sendActionBar(player,
-                        ChatColor.translateAlternateColorCodes('&', MsgFormat.msg(timeoutMsg, player)));
-            }
-        }, 40L).getTaskId();
-        plugin.getGameManager().putTrackerTask(player.getUniqueId(), taskId);
+        String message = MsgFormat.msg(cfg.getMsg("item.discover"), player, nearest, nearest.getLocation());
+        PacketUtil.sendActionBar(player, ChatColor.translateAlternateColorCodes('&', message));
+        return true;
     }
 
     private void handleTracker(Player player) {

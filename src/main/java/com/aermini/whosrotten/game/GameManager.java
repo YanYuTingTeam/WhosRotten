@@ -132,24 +132,14 @@ public class GameManager {
         if (gp == null) return;
 
         if (state == GameState.GAMING) {
-            String quitKit = gp.getKitId();
+            boolean wasAlive = gp.isAlive();
+            boolean wasWolf = gp.getKitId().equals("werewolf");
             gp.setAlive(false);
             cfg.removeGamePlayer(uuid);
-            quitDuringGame.put(uuid, quitKit);
             broadcastMsg("leave", player);
-            boolean isWolfQuit = quitKit.equals("werewolf");
-            boolean noSameTeamLeft = true;
-            for (GamePlayer other : cfg.getAllGamePlayers().values()) {
-                if (!other.isAlive()) continue;
-                boolean otherIsWolf = other.getKitId().equals("werewolf");
-                if (isWolfQuit == otherIsWolf) {
-                    noSameTeamLeft = false;
-                    break;
-                }
-            }
-            if (noSameTeamLeft) {
-                if (isWolfQuit) endGame("人类");
-                else endGame("狼人");
+            if (wasAlive && cfg.getAllGamePlayers().values().stream().noneMatch(other ->
+                    other.isAlive() && other.getKitId().equals("werewolf") == wasWolf)) {
+                endGame(wasWolf ? "人类" : "狼人", true);
             }
         } else if (state == GameState.ENDING) {
             cfg.removeGamePlayer(uuid);
@@ -164,12 +154,13 @@ public class GameManager {
         }
 
         if (cfg.getOnlinePlayers() == 0 && state != GameState.WAITING) {
-            if (state == GameState.ENDING) {
+            if (state == GameState.ENDING && cfg.getConfig().getBoolean("bungee.full-restart", false)) {
                 stopMainLoop();
                 stopFireworkLoop();
                 Bukkit.shutdown();
-                return;}
-            resetGame();
+                return;
+            }
+            startNextRound();
         }
         updateScoreboard();
     }
@@ -312,18 +303,13 @@ public class GameManager {
 
         updateScoreboard();
         checkWinCondition();
-
-        if (gameCountdown <= 0) {
-            endGame("人类");
-        }
     }
 
-    private void endGame(String winnerTeam) {
+    private void endGame(String winnerTeam, boolean isLeaveWin) {
+        if (state != GameState.GAMING) return;
         state = GameState.ENDING;
         cfg.setWinner(winnerTeam);
         endingTimer = cfg.getConfig().getInt("bungee.restart-time", 10);
-
-        boolean isLeaveWin = isLeaveWin();
 
         for (GamePlayer gp : cfg.getAllGamePlayers().values()) {
             if (!gp.isAlive()) continue;
@@ -387,7 +373,21 @@ public class GameManager {
                 public void run() { Bukkit.shutdown(); }
             }.runTaskLater(plugin, 60L);
         } else {
-            resetGame();
+            startNextRound();
+        }
+    }
+
+    private void startNextRound() {
+        List<Player> remaining = new ArrayList<>();
+        for (GamePlayer gp : cfg.getAllGamePlayers().values()) {
+            Player player = Bukkit.getPlayer(gp.getUuid());
+            if (player != null) remaining.add(player);
+        }
+        resetGame();
+        startWaiting(cfg.getCurrentGameName());
+        for (Player player : remaining) {
+            player.getInventory().setArmorContents(new ItemStack[4]);
+            handleJoin(player);
         }
     }
 
@@ -414,7 +414,7 @@ public class GameManager {
         }
         cfg.getAllGamePlayers().clear();
         cfg.setWinner(null);
-        quitDuringGame.clear();
+        scoreboards.clear();
         state = GameState.WAITING;
 
         Player anyPlayer = null;
@@ -767,29 +767,9 @@ public class GameManager {
             if (gp.getKitId().equals("werewolf")) hasWerewolf = true;
             else hasHuman = true;
         }
-        if (!hasWerewolf) endGame("人类");
-        else if (!hasHuman) endGame("狼人");
-    }
-
-    private boolean isLeaveWin() {
-        boolean hasWerewolf = false;
-        boolean hasHuman = false;
-        for (GamePlayer gp : cfg.getAllGamePlayers().values()) {
-            if (!gp.isAlive()) continue;
-            if (gp.getKitId().equals("werewolf")) hasWerewolf = true;
-            else hasHuman = true;
-        }
-        if (!hasWerewolf) {
-            for (Map.Entry<UUID, String> entry : quitDuringGame.entrySet()) {
-                if (entry.getValue().equals("werewolf")) return true;
-            }
-        }
-        if (!hasHuman) {
-            for (Map.Entry<UUID, String> entry : quitDuringGame.entrySet()) {
-                if (!entry.getValue().equals("werewolf")) return true;
-            }
-        }
-        return false;
+        if (!hasWerewolf) endGame("人类", false);
+        else if (!hasHuman) endGame("狼人", false);
+        else if (gameCountdown <= 0) endGame("人类", false);
     }
 
     private boolean isPlayerWinner(GamePlayer gp, String winnerTeam) {
@@ -844,8 +824,6 @@ public class GameManager {
             sb.send(player);
         }
     }
-
-    private final Map<UUID, String> quitDuringGame = new HashMap<>();
 
     private final Map<UUID, GameScoreboard> scoreboards = new HashMap<>();
     private final Map<UUID, Integer> trackerTasks = new HashMap<>();
@@ -1126,6 +1104,19 @@ public class GameManager {
         }
     }
 
+    public ItemStack buildLoseShortcut(String action) {
+        ConfigurationSection section = cfg.getConfig().getConfigurationSection("lose." + action);
+        if (section == null) return null;
+        boolean again = action.equals("again");
+        Material fallback = again ? Material.SLIME_BALL : Material.BED;
+        Material material = Material.matchMaterial(section.getString("material", fallback.name()));
+        ItemStack item = new ItemStack(material != null ? material : fallback);
+        org.bukkit.inventory.meta.ItemMeta meta = item.getItemMeta();
+        meta.setDisplayName(colorize(section.getString("name", again ? "再来一局" : "离开游戏")));
+        item.setItemMeta(meta);
+        return item;
+    }
+
     public void openLoseMenu(Player player) {
         ConfigurationSection loseSec = cfg.getConfig().getConfigurationSection("lose");
         if (loseSec == null) return;
@@ -1144,24 +1135,9 @@ public class GameManager {
             inv.setItem(specSec.getInt("slot", 10), item);
         }
 
-        ConfigurationSection againSec = loseSec.getConfigurationSection("again");
-        if (againSec != null) {
-            Material mat = Material.matchMaterial(againSec.getString("material", "SLIME_BALL"));
-            ItemStack item = new ItemStack(mat != null ? mat : Material.SLIME_BALL);
-            org.bukkit.inventory.meta.ItemMeta meta = item.getItemMeta();
-            meta.setDisplayName(colorize(againSec.getString("name", "再来一局")));
-            item.setItemMeta(meta);
-            inv.setItem(againSec.getInt("slot", 13), item);
-        }
-
-        ConfigurationSection leaveSec = loseSec.getConfigurationSection("leave");
-        if (leaveSec != null) {
-            Material mat = Material.matchMaterial(leaveSec.getString("material", "BED"));
-            ItemStack item = new ItemStack(mat != null ? mat : Material.BED);
-            org.bukkit.inventory.meta.ItemMeta meta = item.getItemMeta();
-            meta.setDisplayName(colorize(leaveSec.getString("name", "离开游戏")));
-            item.setItemMeta(meta);
-            inv.setItem(leaveSec.getInt("slot", 16), item);
+        for (String action : Arrays.asList("again", "leave")) {
+            ItemStack item = buildLoseShortcut(action);
+            if (item != null) inv.setItem(loseSec.getInt(action + ".slot", action.equals("again") ? 13 : 16), item);
         }
 
         ConfigurationSection fillerSec = cfg.getMenuConfig().getConfigurationSection("filler");

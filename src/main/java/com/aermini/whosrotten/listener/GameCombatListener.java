@@ -8,6 +8,7 @@ import com.aermini.whosrotten.manager.ConfigManager;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
+import org.bukkit.entity.Arrow;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.entity.LargeFireball;
@@ -21,6 +22,7 @@ import org.bukkit.event.entity.FoodLevelChangeEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 
@@ -30,6 +32,7 @@ import java.util.Map;
 import java.util.UUID;
 
 public class GameCombatListener implements Listener {
+    private static final String FAKE_BOW_SHOT = "whosrotten-fake-bow-shot";
     private final WhosRotten plugin;
     private final ConfigManager cfg;
     private final Map<UUID, org.bukkit.Location> deathLocations = new HashMap<>();
@@ -110,7 +113,7 @@ public class GameCombatListener implements Listener {
             }
             event.setCancelled(true);
             if (attacker != null && !attacker.equals(damaged)) {
-                handleKill(damaged, attacker);
+                handleKill(damaged, attacker, false);
             }
             return;
         }
@@ -126,7 +129,7 @@ public class GameCombatListener implements Listener {
                 if (inHand != null && inHand.getType() == Material.DIAMOND_SWORD
                         && inHand.hasItemMeta() && inHand.getItemMeta().hasDisplayName()
                         && inHand.getItemMeta().getDisplayName().contains("狼人的爪子")) {
-                    handleKill(damaged, attacker);
+                    handleKill(damaged, attacker, false);
                 }
             }
             return;
@@ -134,6 +137,10 @@ public class GameCombatListener implements Listener {
 
         if (event.getDamager() instanceof Projectile) {
             Projectile proj = (Projectile) event.getDamager();
+            if (proj.hasMetadata(FAKE_BOW_SHOT)) {
+                event.setCancelled(true);
+                return;
+            }
             if (proj.getShooter() instanceof Player) {
                 attacker = (Player) proj.getShooter();
             }
@@ -142,7 +149,7 @@ public class GameCombatListener implements Listener {
         if (attacker == null || attacker.equals(damaged)) return;
 
         event.setCancelled(true);
-        handleKill(damaged, attacker);
+        handleKill(damaged, attacker, event.getDamager() instanceof Arrow);
     }
 
     @EventHandler
@@ -174,6 +181,9 @@ public class GameCombatListener implements Listener {
             if (bowName.equals(colorizedName)) { bowItemId = key; break; }
         }
         if (bowItemId == null) return;
+        if ("fakebow".equals(bowItemId)) {
+            event.getProjectile().setMetadata(FAKE_BOW_SHOT, new FixedMetadataValue(plugin, true));
+        }
 
         org.bukkit.configuration.ConfigurationSection bowSec = cfg.getItemSection(bowItemId);
         if (bowSec == null || !bowSec.contains("cd")) return;
@@ -222,13 +232,13 @@ public class GameCombatListener implements Listener {
                 if (dropLoc.getWorld() == null) dropLoc = dead.getLocation();
                 org.bukkit.entity.Item bowDrop = dead.getWorld().dropItemNaturally(dropLoc, bow);
                 plugin.getGameManager().onHunterBowDrop(bowDrop);
-            }
-            String bowDropMsg = cfg.getMsg("game.bowdrop");
-            if (!bowDropMsg.isEmpty()) {
-                String formatted = MsgFormat.msg(bowDropMsg, null, dead, dead.getLocation());
-                for (GamePlayer p : cfg.getAllGamePlayers().values()) {
-                    Player pl = Bukkit.getPlayer(p.getUuid());
-                    if (pl != null) pl.sendMessage(ChatColor.translateAlternateColorCodes('&', formatted));
+                String bowDropMsg = cfg.getMsg("game.bowdrop");
+                if (!bowDropMsg.isEmpty()) {
+                    String formatted = MsgFormat.msg(bowDropMsg, null, dead, bowDrop.getLocation());
+                    for (GamePlayer p : cfg.getAllGamePlayers().values()) {
+                        Player pl = Bukkit.getPlayer(p.getUuid());
+                        if (pl != null) pl.sendMessage(ChatColor.translateAlternateColorCodes('&', formatted));
+                    }
                 }
             }
         }
@@ -268,31 +278,20 @@ public class GameCombatListener implements Listener {
             org.bukkit.Location deathLoc = deathLocations.remove(player.getUniqueId());
             if (deathLoc != null) {
                 event.setRespawnLocation(deathLoc);
-                Bukkit.getScheduler().runTaskLater(plugin, () -> player.teleport(deathLoc), 1L);
+                Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                    if (player.isOnline() && cfg.getGamePlayer(player.getUniqueId()) == gp && !gp.isAlive()) {
+                        player.teleport(deathLoc);
+                    }
+                }, 1L);
             }
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
-                org.bukkit.configuration.ConfigurationSection loseSec = cfg.getConfig().getConfigurationSection("lose");
-                if (loseSec != null) {
-                    org.bukkit.configuration.ConfigurationSection againSec = loseSec.getConfigurationSection("again");
-                    if (againSec != null) {
-                        org.bukkit.Material mat = org.bukkit.Material.matchMaterial(againSec.getString("material", "SLIME_BALL"));
-                        ItemStack againItem = new ItemStack(mat != null ? mat : org.bukkit.Material.SLIME_BALL);
-                        org.bukkit.inventory.meta.ItemMeta meta = againItem.getItemMeta();
-                        meta.setDisplayName(ChatColor.translateAlternateColorCodes('&', againSec.getString("name", "再来一局")));
-                        againItem.setItemMeta(meta);
-                        player.getInventory().setItem(6, againItem);
-                    }
-                    org.bukkit.configuration.ConfigurationSection leaveSec = loseSec.getConfigurationSection("leave");
-                    if (leaveSec != null) {
-                        org.bukkit.Material mat = org.bukkit.Material.matchMaterial(leaveSec.getString("material", "BED"));
-                        ItemStack leaveItem = new ItemStack(mat != null ? mat : org.bukkit.Material.BED);
-                        org.bukkit.inventory.meta.ItemMeta meta = leaveItem.getItemMeta();
-                        meta.setDisplayName(ChatColor.translateAlternateColorCodes('&', leaveSec.getString("name", "离开游戏")));
-                        leaveItem.setItemMeta(meta);
-                        player.getInventory().setItem(7, leaveItem);
-                    }
-                }
-                plugin.getGameManager().openLoseMenu(player);
+                if (!player.isOnline() || cfg.getGamePlayer(player.getUniqueId()) != gp || gp.isAlive()) return;
+                GameManager manager = plugin.getGameManager();
+                ItemStack again = manager.buildLoseShortcut("again");
+                ItemStack leave = manager.buildLoseShortcut("leave");
+                if (again != null) player.getInventory().setItem(6, again);
+                if (leave != null) player.getInventory().setItem(7, leave);
+                manager.openLoseMenu(player);
             }, 60L);
         }
     }
@@ -355,7 +354,7 @@ public class GameCombatListener implements Listener {
         return false;
     }
 
-    private void handleKill(Player damaged, Player attacker) {
+    private void handleKill(Player damaged, Player attacker, boolean arrowHit) {
         if (plugin.getGameManager().getState() != GameManager.GameState.GAMING) return;
 
         GamePlayer gpDamaged = cfg.getGamePlayer(damaged.getUniqueId());
@@ -369,6 +368,10 @@ public class GameCombatListener implements Listener {
         }
 
         damaged.setHealth(0);
+        if (arrowHit && !gpDamaged.getKitId().equals("werewolf") && gpAttacker.isAlive()
+                && cfg.getKitConfig().getBoolean(gpAttacker.getKitId() + ".thorns", false)) {
+            attacker.setHealth(0);
+        }
     }
 
     public void cancelAllWolfParticleTasks() {
